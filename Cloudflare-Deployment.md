@@ -200,6 +200,46 @@ After a clean build, the expected initial cache count is small, around 10 entrie
 
 If `opennextjs-cloudflare upload` or `deploy` tries to populate tens of thousands of entries, stop and check for stale `.next/cache/fetch-cache`.
 
+### R2 cache behavior after deploy
+
+Deploying a new Worker version does not purge or rewrite existing R2 objects.
+Each R2 bucket has a different freshness model:
+
+| R2 bucket | What happens after a code-only deploy |
+| --- | --- |
+| `mojidata-web-app-opennext-cache` | Old OpenNext cache objects remain in R2. New builds normally use a new `OPEN_NEXT_BUILD_ID`, so the deployed Worker reads and writes a different key prefix. |
+| `mojidata-glyph-font-assets` | Glyph path shards are unchanged. Rebuild and upload them only when the bundled glyph fonts or generated shard format changes. |
+| `mojidata-spa-assets` | SPA database assets are unchanged. Upload them only when `moji.db`, `idsfind.db`, or `sql-wasm.wasm` changes. |
+
+OpenNext incremental cache keys include:
+
+```text
+<NEXT_INC_CACHE_R2_PREFIX>/<OPEN_NEXT_BUILD_ID>/<sha256>.cache
+```
+
+For the current production config, the prefix starts with:
+
+```text
+mojidata-web-app/<build-id>/
+```
+
+This means a normal rebuild/deploy switches to a new cache namespace instead of
+mutating the old one. The old namespace can be deleted later to reclaim R2
+storage after the deployment is verified. It is safe to delete old objects under
+`mojidata-web-app-opennext-cache/mojidata-web-app/<old-build-id>/` because they
+are derived cache data and can be regenerated.
+
+Do not treat `mojidata-glyph-font-assets` or `mojidata-spa-assets` as disposable
+cache buckets. They hold source assets used by production requests. Deleting
+them can break SVG rendering or SPA mode until the assets are uploaded again.
+
+For SVG 500 fixes, an R2 purge is usually not required. The failed response is
+not the glyph shard data itself; deploying the fixed Worker code is enough as
+long as the required glyph shard objects exist in `mojidata-glyph-font-assets`.
+If the actual SVG output changes for already-successful glyphs, remember that
+clients may still hold cached `200` SVG responses according to the response
+`Cache-Control` headers.
+
 ## Recommended Web Deploy Flow
 
 Use this flow from the `mojidata-web-app` repository.
