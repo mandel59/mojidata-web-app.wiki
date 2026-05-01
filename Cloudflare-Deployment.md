@@ -18,6 +18,7 @@ Server-side Mojidata requests are forwarded to a separate D1-backed API Worker d
 | D1 database | `mojidata-api-d1-idsfind` | IDS find/search tables |
 | R2 bucket | `mojidata-web-app-opennext-cache` | OpenNext incremental cache |
 | R2 bucket | `mojidata-spa-assets` | Public SPA database assets |
+| R2 bucket | `mojidata-glyph-font-assets` | Private SVG glyph path shards |
 
 Current public endpoints:
 
@@ -38,12 +39,59 @@ Required bindings:
 | `ASSETS` | `.open-next/assets` | OpenNext static assets |
 | `WORKER_SELF_REFERENCE` | `mojidata-web-app` | Required by OpenNext cache/revalidation internals |
 | `NEXT_INC_CACHE_R2_BUCKET` | `mojidata-web-app-opennext-cache` | Private R2 bucket for incremental cache |
+| `GLYPH_FONT_ASSETS` | `mojidata-glyph-font-assets` | Private R2 bucket for precomputed glyph path shards |
 | `MOJIDATA_API_BASE_URL` | `https://mojidata-api-d1.mandel59.workers.dev/` | Server-side API base URL |
 | `NEXT_INC_CACHE_R2_PREFIX` | `mojidata-web-app` | Prefix for OpenNext cache objects |
 
 The web app uses `MOJIDATA_API_BASE_URL` to decide whether to call the remote API Worker.
 If the variable is set, `src/server/mojidataApiApp.ts` forwards requests with `fetch()`.
 If it is not set, local Node development can still fall back to `@mandel59/mojidata-api/node.js`.
+
+## R2 SVG Glyph Shards
+
+SVG glyph routes use precomputed path data from R2.
+The Worker does not fetch SVG images from `glyphwiki.org` and does not parse large TTF files in the production request path.
+
+Private R2 bucket:
+
+```text
+mojidata-glyph-font-assets
+```
+
+Object key layout:
+
+```text
+glyph-paths/v1/jigmo/<prefix>.json.gz
+glyph-paths/v1/ipamjm/<prefix>.json.gz
+```
+
+`<prefix>` is the first three characters of the glyph name.
+For example:
+
+```text
+glyph-paths/v1/jigmo/u6f.json.gz    # contains u6f22
+glyph-paths/v1/ipamjm/u34.json.gz   # contains u3402
+```
+
+Generate shards locally:
+
+```sh
+npm run cf:generate-glyph-path-shards
+```
+
+Upload shards to R2:
+
+```sh
+npm run cf:upload-glyph-path-shards
+```
+
+Current generated size is about 116 MiB:
+
+- Jigmo: 185 shards, 155,421 glyphs, about 81 MiB compressed.
+- IPAMJM: 141 shards, 66,055 glyphs, about 33 MiB compressed.
+
+Wrangler OAuth can fail if many `wrangler r2 object put` processes refresh the token concurrently.
+The upload script defaults to sequential uploads for reliability.
 
 ## D1 API Worker
 
@@ -122,7 +170,7 @@ npm run cf:upload-spa-assets -- --bucket mojidata-spa-assets
 Builds must set the public asset base URL:
 
 ```sh
-NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev' npm run cf:build
+NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev/assets/' npm run cf:build
 ```
 
 ## OpenNext Cache Handling
@@ -160,7 +208,7 @@ npx wrangler whoami
 2. Build OpenNext output with R2 SPA asset URL baked into the client bundle.
 
 ```sh
-NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev' npm run cf:build
+NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev/assets/' npm run cf:build
 ```
 
 3. Upload a new Worker version.
@@ -193,6 +241,8 @@ Run these after deploy.
 ```sh
 curl -I 'https://mojidata-web-app.mandel59.workers.dev/search'
 curl -I 'https://mojidata-web-app.mandel59.workers.dev/ja-JP/mojidata/%E6%BC%A2?executionMode=server-data'
+curl -I 'https://mojidata-web-app.mandel59.workers.dev/api/glyphwiki/svg/u6f22'
+curl -I 'https://mojidata-web-app.mandel59.workers.dev/api/ipamjm/svg/u3402'
 curl -sS 'https://mojidata-api-d1.mandel59.workers.dev/api/v1/mojidata?char=%E6%BC%A2&select=char&select=UCS'
 curl -I -H 'Origin: https://mojidata-web-app.mandel59.workers.dev' 'https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev/assets/moji.db'
 npm run lint
@@ -201,6 +251,7 @@ npm run lint
 Expected results:
 
 - Web app pages return `HTTP 200`.
+- SVG glyph routes return `HTTP 200` and do not produce Cloudflare `1102` CPU limit errors.
 - D1 API returns JSON including `U+6F22` for `漢`.
 - R2 asset responses include `Access-Control-Allow-Origin: *` when an `Origin` header is sent.
 - `npm run lint` may show warnings in generated `worker-configuration.d.ts`, but should have no errors.
