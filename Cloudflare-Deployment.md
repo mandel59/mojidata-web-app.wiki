@@ -1,0 +1,220 @@
+# Cloudflare Deployment
+
+Last verified: 2026-05-01
+
+This page describes the Cloudflare deployment path for `mojidata-web-app`.
+
+## Architecture
+
+`mojidata-web-app` runs as a Cloudflare Worker built by OpenNext for Cloudflare.
+The app does not open local SQLite databases in the Worker request path.
+Server-side Mojidata requests are forwarded to a separate D1-backed API Worker deployed from the `mojidata` repository.
+
+| Component | Cloudflare resource | Purpose |
+| --- | --- | --- |
+| Web app Worker | `mojidata-web-app` | Next.js/OpenNext Worker for SSR, routing, and static assets |
+| D1 API Worker | `mojidata-api-d1` | Hono API backed by Cloudflare D1 |
+| D1 database | `mojidata-api-d1-mojidata` | Mojidata tables |
+| D1 database | `mojidata-api-d1-idsfind` | IDS find/search tables |
+| R2 bucket | `mojidata-web-app-opennext-cache` | OpenNext incremental cache |
+| R2 bucket | `mojidata-spa-assets` | Public SPA database assets |
+
+Current public endpoints:
+
+| Endpoint | URL |
+| --- | --- |
+| Web app Worker | `https://mojidata-web-app.mandel59.workers.dev` |
+| D1 API Worker | `https://mojidata-api-d1.mandel59.workers.dev` |
+| R2 SPA assets | `https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev/assets/` |
+
+## Web App Configuration
+
+The Cloudflare Worker config lives in `mojidata-web-app/wrangler.jsonc`.
+
+Required bindings:
+
+| Binding | Value | Notes |
+| --- | --- | --- |
+| `ASSETS` | `.open-next/assets` | OpenNext static assets |
+| `WORKER_SELF_REFERENCE` | `mojidata-web-app` | Required by OpenNext cache/revalidation internals |
+| `NEXT_INC_CACHE_R2_BUCKET` | `mojidata-web-app-opennext-cache` | Private R2 bucket for incremental cache |
+| `MOJIDATA_API_BASE_URL` | `https://mojidata-api-d1.mandel59.workers.dev/` | Server-side API base URL |
+| `NEXT_INC_CACHE_R2_PREFIX` | `mojidata-web-app` | Prefix for OpenNext cache objects |
+
+The web app uses `MOJIDATA_API_BASE_URL` to decide whether to call the remote API Worker.
+If the variable is set, `src/server/mojidataApiApp.ts` forwards requests with `fetch()`.
+If it is not set, local Node development can still fall back to `@mandel59/mojidata-api/node.js`.
+
+## D1 API Worker
+
+The D1 API Worker lives in the `mojidata` repository.
+
+Relevant config:
+
+- `packages/mojidata-api-d1-worker/wrangler.jsonc`
+- `packages/mojidata-api-d1-worker/cloudflare-env.d.ts`
+
+Current default D1 bindings:
+
+| Binding | Database | Database ID |
+| --- | --- | --- |
+| `MOJIDATA_DB` | `mojidata-api-d1-mojidata` | `7db8cd1a-c166-4192-a90e-0c1e782a1654` |
+| `IDSFIND_DB` | `mojidata-api-d1-idsfind` | `095f48e1-4a92-481f-83c8-ef71a35ac98f` |
+
+Recommended validation and deploy commands:
+
+```sh
+cd /path/to/mojidata
+corepack yarn mojidata-api:d1:typegen
+corepack yarn mojidata-api:d1:check
+corepack yarn mojidata-api:d1:deploy
+corepack yarn mojidata-api:d1:smoke
+```
+
+## R2 SPA Assets
+
+The SPA mode uses large SQL.js assets from R2 instead of bundling them into the Worker assets.
+
+Public R2 bucket:
+
+```text
+mojidata-spa-assets
+```
+
+Public URL prefix:
+
+```text
+https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev/assets/
+```
+
+The object keys include the `assets/` prefix:
+
+```text
+assets/sql-wasm.wasm
+assets/moji.db
+assets/idsfind.db
+assets/sql-wasm.wasm.br
+assets/moji.db.br
+assets/idsfind.db.br
+assets/sql-wasm.wasm.gz
+assets/moji.db.gz
+assets/idsfind.db.gz
+```
+
+The CORS config is stored at:
+
+```text
+cloudflare/r2-spa-assets-cors.json
+```
+
+Apply CORS:
+
+```sh
+npx wrangler r2 bucket cors set mojidata-spa-assets --file 'cloudflare/r2-spa-assets-cors.json' --force
+```
+
+Upload SPA assets:
+
+```sh
+npm run cf:upload-spa-assets -- --bucket mojidata-spa-assets
+```
+
+Builds must set the public asset base URL:
+
+```sh
+NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev' npm run cf:build
+```
+
+## OpenNext Cache Handling
+
+OpenNext uploads `.open-next/cache` into the `mojidata-web-app-opennext-cache` R2 bucket.
+The `cf:build` script intentionally removes stale generated caches first:
+
+```sh
+npm run cf:clean-cache
+```
+
+This deletes only generated paths:
+
+```text
+.next/cache/fetch-cache
+.open-next/cache
+```
+
+Reason: local `.next/cache/fetch-cache` can accumulate old GlyphWiki/IPAMJM SVG and API responses.
+Before this cleanup existed, OpenNext attempted to populate about 51,852 R2 cache entries.
+After a clean build, the expected initial cache count is small, around 10 entries.
+
+If `opennextjs-cloudflare upload` or `deploy` tries to populate tens of thousands of entries, stop and check for stale `.next/cache/fetch-cache`.
+
+## Recommended Web Deploy Flow
+
+Use this flow from the `mojidata-web-app` repository.
+
+1. Confirm Wrangler login.
+
+```sh
+npx wrangler whoami
+```
+
+2. Build OpenNext output with R2 SPA asset URL baked into the client bundle.
+
+```sh
+NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev' npm run cf:build
+```
+
+3. Upload a new Worker version.
+
+```sh
+npm run cf:upload
+```
+
+4. Promote the uploaded version to production traffic.
+
+Replace `<VERSION_ID>` with the ID printed by `cf:upload`.
+
+```sh
+npx wrangler versions deploy '<VERSION_ID>@100%' --message 'Describe the deployment' -y
+```
+
+5. Confirm deployment status.
+
+```sh
+npx wrangler deployments status
+```
+
+Avoid direct `wrangler deploy '.open-next/worker.js' --no-bundle` unless Wrangler module rules are configured.
+The generated OpenNext Worker imports additional modules such as `cloudflare/images.js`; direct deployment without OpenNext's upload handling can fail validation.
+
+## Smoke Checks
+
+Run these after deploy.
+
+```sh
+curl -I 'https://mojidata-web-app.mandel59.workers.dev/search'
+curl -I 'https://mojidata-web-app.mandel59.workers.dev/ja-JP/mojidata/%E6%BC%A2?executionMode=server-data'
+curl -sS 'https://mojidata-api-d1.mandel59.workers.dev/api/v1/mojidata?char=%E6%BC%A2&select=char&select=UCS'
+curl -I -H 'Origin: https://mojidata-web-app.mandel59.workers.dev' 'https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev/assets/moji.db'
+npm run lint
+```
+
+Expected results:
+
+- Web app pages return `HTTP 200`.
+- D1 API returns JSON including `U+6F22` for `漢`.
+- R2 asset responses include `Access-Control-Allow-Origin: *` when an `Origin` header is sent.
+- `npm run lint` may show warnings in generated `worker-configuration.d.ts`, but should have no errors.
+
+## npm Release Requirement
+
+No npm release is required for the current Cloudflare deployment path.
+Both repositories are deployed from workspace source.
+
+Only publish additional npm packages when external consumers need to install them from npm.
+As of this deployment path, `@mandel59/mojidata-api-d1` and `@mandel59/idsdb-fts5` are not required to be published for production deployment.
+
+## Known Notes
+
+- `middleware.ts` still emits a Next.js deprecation warning. Do not rename it to `proxy.ts` until OpenNext Cloudflare support is confirmed in this repository.
+- Wrangler OAuth tokens can expire. If Cloudflare API calls fail with `Invalid access token [code: 9109]`, run `npx wrangler login`.
+- R2 SPA assets are served under `/assets/`; checking the R2 root path such as `/moji.db` will return 404.
