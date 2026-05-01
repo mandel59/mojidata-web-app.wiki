@@ -19,6 +19,7 @@ Server-side Mojidata requests are forwarded to a separate D1-backed API Worker d
 | R2 bucket | `mojidata-web-app-opennext-cache` | OpenNext incremental cache |
 | R2 bucket | `mojidata-spa-assets` | Public SPA database assets |
 | R2 bucket | `mojidata-glyph-font-assets` | Private SVG glyph path shards |
+| SPA asset Worker | `mojidata-spa-assets` | Redirects browser SPA assets to Brotli or raw R2 objects |
 
 Current public endpoints:
 
@@ -26,6 +27,7 @@ Current public endpoints:
 | --- | --- |
 | Web app Worker | `https://mojidata-web-app.mandel59.workers.dev` |
 | D1 API Worker | `https://mojidata-api-d1.mandel59.workers.dev` |
+| SPA asset Worker | `https://mojidata-spa-assets.mandel59.workers.dev` |
 | R2 SPA assets | `https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev/assets/` |
 
 ## Web App Configuration
@@ -167,16 +169,50 @@ Upload SPA assets:
 npm run cf:upload-spa-assets -- --bucket mojidata-spa-assets
 ```
 
-Builds must set the public asset base URL:
+Deploy the SPA asset Worker:
 
 ```sh
-NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev' npm run cf:build
+npm run cf:asset-worker:dry-run
+npm run cf:asset-worker:deploy
 ```
 
-Use the R2 public origin as the base URL. The SPA resolves assets below
-`/assets/`, for example `/assets/sql-wasm.wasm`. A `/assets/`-suffixed base is
-accepted by current code, but the origin form is the canonical deploy command
-and avoids accidental `assets/assets/...` URLs.
+Cloudflare production builds should route all browser SQLite/Wasm assets through
+the asset Worker:
+
+```sh
+npm run cf:build:asset-worker
+```
+
+This script bakes these URLs into the OpenNext client bundle:
+
+```text
+https://mojidata-spa-assets.mandel59.workers.dev/assets/sql-wasm.wasm
+https://mojidata-spa-assets.mandel59.workers.dev/assets/moji.db
+https://mojidata-spa-assets.mandel59.workers.dev/assets/idsfind.db
+```
+
+The asset Worker is a lightweight negotiation layer. It returns a long-lived 307
+redirect to either the Brotli R2 object or the raw R2 object:
+
+```text
+/assets/sql-wasm.wasm -> /assets/sql-wasm.wasm.br  # when Accept-Encoding includes br
+/assets/moji.db       -> /assets/moji.db.br        # when Accept-Encoding includes br
+/assets/idsfind.db    -> /assets/idsfind.db.br     # when Accept-Encoding includes br
+```
+
+For Safari/WebKit user agents, DB assets are redirected to raw R2 objects because
+large `application/octet-stream` responses with `Content-Encoding` have been
+fragile in WebKit testing.
+
+Do not serve precompressed `.br` objects by streaming an R2 binding body from the
+Worker with `Content-Encoding: br`. Browser testing showed that this exposes
+compressed bytes to `fetch().arrayBuffer()`. Direct public R2 `.br` responses
+decode correctly, so the Worker redirects instead of acting as the byte-serving
+origin.
+
+The raw `moji.db` object is about 92.8 MiB, which can exceed Firefox's default
+disk cache entry size. The current Brotli `moji.db.br` object is about 26.1 MiB,
+and Firefox has been verified to reuse it from HTTP cache after the redirect.
 
 ## OpenNext Cache Handling
 
@@ -240,6 +276,52 @@ If the actual SVG output changes for already-successful glyphs, remember that
 clients may still hold cached `200` SVG responses according to the response
 `Cache-Control` headers.
 
+## Crawl SPA
+
+Non-major crawlers can be redirected to a static client-side crawl SPA instead
+of the OpenNext Worker. This keeps crawlers on cache-friendly browser assets and
+avoids repeated SSR/RSC/API requests while still exposing the same public
+character/search data.
+
+Cloudflare Pages project:
+
+```text
+mojidata-crawl
+```
+
+Current endpoint:
+
+```text
+https://mojidata-crawl.pages.dev
+```
+
+Build and verify locally:
+
+```sh
+npm run crawl-spa:build
+npm run crawl-spa:verify
+```
+
+Deploy with all SQLite/Wasm assets routed through `mojidata-spa-assets`:
+
+```sh
+npm run crawl-spa:deploy:asset-worker
+```
+
+Verify the deployed crawl SPA, including Firefox reuse of the cached Brotli
+`moji.db` response:
+
+```sh
+MOJIDATA_CRAWL_SPA_VERIFY_BASE_URL='https://mojidata-crawl.pages.dev' \
+MOJIDATA_CRAWL_SPA_VERIFY_FIREFOX_CACHE='1' \
+node scripts/verify-crawl-spa.mjs
+```
+
+The crawl SPA reuses the production React view components and CSS modules. It
+replaces only the Next.js router/link APIs, SVG glyph image components, and
+browser API adapter with crawl-specific shims. Its canonical URLs point back to
+`https://mojidata.ryusei.dev/...`, and it sets `X-Robots-Tag: noindex, follow`.
+
 ## Recommended Web Deploy Flow
 
 Use this flow from the `mojidata-web-app` repository.
@@ -250,10 +332,10 @@ Use this flow from the `mojidata-web-app` repository.
 npx wrangler whoami
 ```
 
-2. Build OpenNext output with R2 SPA asset URL baked into the client bundle.
+2. Build OpenNext output with SPA asset Worker URLs baked into the client bundle.
 
 ```sh
-NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev' npm run cf:build
+npm run cf:build:asset-worker
 ```
 
 3. Upload a new Worker version.
@@ -290,6 +372,7 @@ curl -I 'https://mojidata-web-app.mandel59.workers.dev/api/glyphwiki/svg/u6f22'
 curl -I 'https://mojidata-web-app.mandel59.workers.dev/api/ipamjm/svg/u3402'
 curl -sS 'https://mojidata-api-d1.mandel59.workers.dev/api/v1/mojidata?char=%E6%BC%A2&select=char&select=UCS'
 curl -I -H 'Origin: https://mojidata-web-app.mandel59.workers.dev' 'https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev/assets/moji.db'
+curl -I -H 'Accept-Encoding: br' 'https://mojidata-spa-assets.mandel59.workers.dev/assets/moji.db'
 npm run lint
 ```
 
@@ -299,6 +382,7 @@ Expected results:
 - SVG glyph routes return `HTTP 200` and do not produce Cloudflare `1102` CPU limit errors.
 - D1 API returns JSON including `U+6F22` for `漢`.
 - R2 asset responses include `Access-Control-Allow-Origin: *` when an `Origin` header is sent.
+- SPA asset Worker responses return `HTTP 307` to `.br` R2 objects for modern browsers.
 - `npm run lint` may show warnings in generated `worker-configuration.d.ts`, but should have no errors.
 
 ## npm Release Requirement
