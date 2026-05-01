@@ -170,8 +170,13 @@ npm run cf:upload-spa-assets -- --bucket mojidata-spa-assets
 Builds must set the public asset base URL:
 
 ```sh
-NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev/assets/' npm run cf:build
+NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev' npm run cf:build
 ```
+
+Use the R2 public origin as the base URL. The SPA resolves assets below
+`/assets/`, for example `/assets/sql-wasm.wasm`. A `/assets/`-suffixed base is
+accepted by current code, but the origin form is the canonical deploy command
+and avoids accidental `assets/assets/...` URLs.
 
 ## OpenNext Cache Handling
 
@@ -208,7 +213,7 @@ npx wrangler whoami
 2. Build OpenNext output with R2 SPA asset URL baked into the client bundle.
 
 ```sh
-NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev/assets/' npm run cf:build
+NEXT_PUBLIC_SPA_ASSET_BASE_URL='https://pub-71ea5f978f41419c8fbd653a44326929.r2.dev' npm run cf:build
 ```
 
 3. Upload a new Worker version.
