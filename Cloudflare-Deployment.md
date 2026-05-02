@@ -21,6 +21,24 @@ Server-side Mojidata requests are forwarded to a separate D1-backed API Worker d
 | R2 bucket | `mojidata-glyph-font-assets` | Private SVG glyph path shards |
 | SPA asset Worker | `mojidata-spa-assets` | Redirects browser SPA assets to Brotli or raw R2 objects |
 
+## Cloudflare Dashboard Items
+
+These are the names to look up in the Cloudflare dashboard when checking
+deployments, storage, and production routing for the current deployment shape.
+
+| Dashboard area | Item name | Defined in | Purpose |
+| --- | --- | --- | --- |
+| Workers & Pages / Workers | `mojidata-web-app` | `wrangler.jsonc` | Main Next.js/OpenNext Worker for `mojidata.ryusei.dev` |
+| Workers & Pages / Workers | `mojidata-spa-assets` | `wrangler.spa-assets.jsonc` | Redirect Worker for browser SQLite/Wasm assets |
+| Workers & Pages / Pages | `mojidata-crawl` | `package.json` `crawl-spa:deploy` | Static crawl SPA for non-major crawlers |
+| Workers & Pages / Workers | `mojidata-api-d1` | `mojidata` repository | D1-backed Mojidata API Worker |
+| R2 | `mojidata-web-app-opennext-cache` | `wrangler.jsonc` | OpenNext incremental cache |
+| R2 | `mojidata-spa-assets` | Upload scripts and asset Worker config | Public SPA database and SQL.js assets |
+| R2 | `mojidata-glyph-font-assets` | `wrangler.jsonc` | Precomputed glyph path shards for SVG routes |
+| D1 | `mojidata-api-d1-mojidata` | `mojidata` repository | Mojidata tables for the API Worker |
+| D1 | `mojidata-api-d1-idsfind` | `mojidata` repository | IDS find/search tables for the API Worker |
+| Websites / DNS or Workers custom domains | `mojidata.ryusei.dev` | `wrangler.jsonc` route config | Production custom domain for the main Worker |
+
 Current public endpoints:
 
 | Endpoint | URL |
