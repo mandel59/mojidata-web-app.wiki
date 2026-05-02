@@ -169,6 +169,10 @@ Upload SPA assets:
 npm run cf:upload-spa-assets -- --bucket mojidata-spa-assets
 ```
 
+The upload command regenerates the local asset directory at `dist/spa-assets`
+before uploading. Use `--dir <path>` or `MOJIDATA_SPA_ASSETS_DIR` only when
+uploading a prebuilt alternate directory.
+
 Deploy the SPA asset Worker:
 
 ```sh
@@ -182,6 +186,12 @@ the asset Worker:
 ```sh
 npm run cf:build:asset-worker
 ```
+
+The underlying `cf:build` wrapper temporarily stashes any legacy `public/assets`
+directory during the OpenNext build, then restores it afterward. This keeps
+local SQLite/Wasm development assets out of `.open-next/assets`. Local
+Next.js development can still serve `/assets/<name>` from `dist/spa-assets`
+through the app route.
 
 This script bakes these URLs into the OpenNext client bundle:
 
